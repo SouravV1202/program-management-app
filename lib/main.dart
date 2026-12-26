@@ -1,0 +1,991 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
+const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (supabaseUrl.isEmpty || supabaseAnonKey.isEmpty) {
+    runApp(const ConfigurationApp());
+    return;
+  }
+  // await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
+  await Supabase.initialize(
+    url: supabaseUrl,
+    publishableKey: supabaseAnonKey,
+  );
+  runApp(const ProgramManagementApp());
+}
+
+/// Checks the public Supabase Storage release manifest and displays an Update
+/// button when a newer Android build is available. The APK opens in the browser;
+/// Android handles the user-confirmed install over the existing app.
+class AppUpdateBanner extends StatefulWidget {
+  const AppUpdateBanner({super.key});
+
+  @override
+  State<AppUpdateBanner> createState() => _AppUpdateBannerState();
+}
+
+class _AppUpdateBannerState extends State<AppUpdateBanner> {
+  bool _checking = true;
+  bool _opening = false;
+  String? _latestVersion;
+  String? _apkUrl;
+  String? _releaseNotes;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkForUpdate();
+  }
+
+  Future<void> _checkForUpdate() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      if (mounted) setState(() => _checking = false);
+      return;
+    }
+
+    try {
+      final packageInfo = await PackageInfo.fromPlatform();
+      final bytes = await supabase.storage
+          .from('app-releases')
+          .download('latest.json');
+      final manifest = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+      final latestVersion = (manifest['version'] ?? '').toString().trim();
+      final latestBuild = int.tryParse('${manifest['build_number'] ?? ''}') ?? 0;
+      final apkPath = (manifest['apk_path'] ?? '').toString().trim();
+      final releaseNotes = (manifest['release_notes'] ?? '').toString().trim();
+      final installedBuild = int.tryParse(packageInfo.buildNumber) ?? 0;
+
+      if (latestVersion.isEmpty || latestBuild <= 0 || apkPath.isEmpty) {
+        throw const FormatException(
+            'latest.json must contain version, build_number and apk_path.');
+      }
+
+      if (latestBuild > installedBuild) {
+        final url = supabase.storage.from('app-releases').getPublicUrl(apkPath);
+        if (mounted) {
+          setState(() {
+            _latestVersion = latestVersion;
+            _apkUrl = url;
+            _releaseNotes = releaseNotes;
+          });
+        }
+      }
+    } catch (_) {
+      // An unavailable update manifest must not prevent sign-in or app use.
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  Future<void> _openUpdate() async {
+    final url = _apkUrl;
+    if (url == null) return;
+    setState(() => _opening = true);
+    try {
+      final opened = await launchUrl(
+        Uri.parse(url),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the APK download link.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open update: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_checking || _apkUrl == null || _latestVersion == null) {
+      return const SizedBox.shrink();
+    }
+    return Material(
+      color: Theme.of(context).colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.system_update_alt),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Update available — version $_latestVersion',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                FilledButton(
+                  onPressed: _opening ? null : _openUpdate,
+                  child: Text(_opening ? 'Opening...' : 'Update'),
+                ),
+              ],
+            ),
+            if (_releaseNotes != null && _releaseNotes!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, left: 32),
+                child: Text(_releaseNotes!),
+              ),
+            const Padding(
+              padding: EdgeInsets.only(top: 4, left: 32),
+              child: Text(
+                'Android will ask you to confirm installation. Do not uninstall the current app.',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ConfigurationApp extends StatelessWidget {
+  const ConfigurationApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+        home: Scaffold(
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(mainAxisSize: MainAxisSize.min, children: const [
+                Icon(Icons.cloud_off, size: 56),
+                SizedBox(height: 16),
+                Text('Supabase configuration required',
+                    style:
+                        TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                SizedBox(height: 8),
+                Text(
+                    'Build with --dart-define=SUPABASE_URL=... and --dart-define=SUPABASE_ANON_KEY=...'),
+              ]),
+            ),
+          ),
+        ),
+      );
+}
+
+class ProgramManagementApp extends StatelessWidget {
+  const ProgramManagementApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'Program Manager',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+        home: const AuthGate(),
+      );
+}
+
+final supabase = Supabase.instance.client;
+
+class AuthGate extends StatefulWidget {
+  const AuthGate({super.key});
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  bool isPasswordRecovery = false;
+  late final StreamSubscription<AuthState> authSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    authSubscription = supabase.auth.onAuthStateChange.listen((data) {
+      if (!mounted) return;
+
+      if (data.event == AuthChangeEvent.passwordRecovery) {
+        setState(() => isPasswordRecovery = true);
+      } else if (data.event == AuthChangeEvent.signedOut) {
+        setState(() => isPasswordRecovery = false);
+      } else {
+        // Rebuild after sign-in so the authenticated home page is displayed.
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    authSubscription.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (isPasswordRecovery) return const UpdatePasswordPage();
+    if (supabase.auth.currentSession == null) return const LoginPage();
+    return const HomePage();
+  }
+}
+
+class LoginPage extends StatefulWidget {
+  const LoginPage({super.key});
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  final email = TextEditingController();
+  final password = TextEditingController();
+  bool loading = false;
+  bool showPassword = false;
+  String? error;
+
+  Future<void> login() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      await supabase.auth.signInWithPassword(
+          email: email.text.trim(), password: password.text);
+    } on AuthException catch (e) {
+      setState(() => error = e.message);
+    } catch (e) {
+      setState(() => error = 'Login failed: $e');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> forgotPassword() async {
+    final emailAddress = email.text.trim();
+
+    if (emailAddress.isEmpty) {
+      setState(() => error = 'Please enter your email address first.');
+      return;
+    }
+
+    setState(() {
+      loading = true;
+      error = null;
+    });
+
+    try {
+      await supabase.auth.resetPasswordForEmail(
+        emailAddress,
+        redirectTo: 'http://localhost:61293/',
+      );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Password recovery email sent. Check your inbox.'),
+        ),
+      );
+    } on AuthException catch (e) {
+      if (mounted) setState(() => error = e.message);
+    } catch (e) {
+      if (mounted) setState(() => error = 'Could not send recovery email: $e');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    email.dispose();
+    password.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        bottomNavigationBar: const SafeArea(child: AppUpdateBanner()),
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Icon(Icons.event_available,
+                        size: 64, color: Colors.teal),
+                    const SizedBox(height: 16),
+                    Text('Program Manager',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.headlineMedium),
+                    const SizedBox(height: 28),
+                    TextField(
+                        controller: email,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                            labelText: 'Email', border: OutlineInputBorder())),
+                    const SizedBox(height: 12),
+                    TextField(
+                        controller: password,
+                        obscureText: !showPassword,
+                        onSubmitted: (_) => login(),
+                        decoration: InputDecoration(
+                          labelText: 'Password',
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            tooltip: showPassword ? 'Hide password' : 'Show password',
+                            icon: Icon(showPassword ? Icons.visibility_off : Icons.visibility),
+                            onPressed: () => setState(() => showPassword = !showPassword),
+                          ),
+                        )),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: loading ? null : forgotPassword,
+                        child: const Text('Forgot Password?'),
+                      ),
+                    ),
+                    if (error != null)
+                      Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Text(error!,
+                              style: const TextStyle(color: Colors.red))),
+                    const SizedBox(height: 18),
+                    FilledButton(
+                        onPressed: loading ? null : login,
+                        child: Text(loading ? 'Signing in...' : 'Sign in')),
+                  ]),
+            ),
+          ),
+        ),
+      );
+}
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  bool loading = true;
+  bool isAdmin = false;
+  bool canView = false;
+  bool canAdd = false;
+  bool canEdit = false;
+  bool canDelete = false;
+  bool mustChangePassword = false;
+  String displayName = '';
+  String? avatarUrl;
+  List<Map<String, dynamic>> programs = [];
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    if (mounted) setState(() { loading = true; error = null; });
+    try {
+      final user = supabase.auth.currentUser!;
+      final profile = await supabase.from('profiles').select(
+        'full_name,role,is_active,avatar_url,can_view_program,can_add_program,can_edit_program,can_delete_program,must_change_password'
+      ).eq('id', user.id).single();
+      if (profile['is_active'] != true) {
+        await supabase.auth.signOut();
+        throw Exception('Your account is inactive. Contact an administrator.');
+      }
+      isAdmin = profile['role'] == 'admin';
+      canView = isAdmin || profile['can_view_program'] == true;
+      canAdd = isAdmin || profile['can_add_program'] == true;
+      canEdit = isAdmin || profile['can_edit_program'] == true;
+      canDelete = isAdmin || profile['can_delete_program'] == true;
+      mustChangePassword = profile['must_change_password'] == true;
+      displayName = profile['full_name']?.toString() ?? '';
+      avatarUrl = profile['avatar_url']?.toString();
+      if (canView) {
+        programs = List<Map<String, dynamic>>.from(await supabase
+          .from('programs').select('*, program_participants(user_id)')
+          .eq('status', 'Published').order('program_date'));
+        for (final p in programs) {
+          p['participant_count'] = await supabase.rpc(
+            'get_program_participant_count', params: {'p_program_id': p['id']});
+        }
+      } else {
+        programs = [];
+      }
+    } catch (e) { error = e.toString(); }
+    if (mounted) setState(() => loading = false);
+  }
+
+  DateTime _programStart(Map<String, dynamic> p) {
+    final date = p['program_date'].toString().substring(0, 10);
+    final time = p['start_time'].toString().substring(0, 8);
+    return DateTime.parse('${date}T${time}+05:30').toUtc();
+  }
+
+  bool _withinCutoff(Map<String, dynamic> p) =>
+      !_programStart(p).isAfter(DateTime.now().toUtc().add(const Duration(hours: 24)));
+
+  Future<void> accept(Map<String, dynamic> p) async {
+    try {
+      await supabase.rpc('accept_program', params: {'p_program_id': p['id']});
+      _message('Your participation is confirmed.'); await load();
+    } catch (e) { _message(e.toString()); }
+  }
+
+  Future<void> withdraw(Map<String, dynamic> p) async {
+    try {
+      await supabase.rpc('withdraw_program', params: {'p_program_id': p['id']});
+      _message('Your participation has been withdrawn.'); await load();
+    } catch (e) { _message(e.toString()); }
+  }
+
+  void _message(String value) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(value)));
+  }
+
+  Future<void> createProgram() async {
+    final result = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const CreateProgramPage()));
+    if (result == true) load();
+  }
+
+  Future<void> editProgram(Map<String, dynamic> program) async {
+    final result = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => EditProgramPage(program: program)));
+    if (result == true) load();
+  }
+
+  Future<void> deleteProgram(Map<String, dynamic> program) async {
+    final confirmed = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
+      title: const Text('Delete program?'),
+      content: Text('Delete \"${program['name'] ?? program['program_name']}\"? This cannot be undone.'),
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete'))],
+    ));
+    if (confirmed != true) return;
+    try { await supabase.from('programs').delete().eq('id', program['id']); _message('Program deleted.'); await load(); }
+    catch (e) { _message('Could not delete program: $e'); }
+  }
+
+  Future<void> openProfile() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ProfilePage()));
+    load();
+  }
+
+  Future<void> openUsers() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AdminUsersPage()));
+    load();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    bottomNavigationBar: const SafeArea(child: AppUpdateBanner()),
+    appBar: AppBar(title: const Text('Programs'), actions: [
+      IconButton(tooltip: 'Refresh', onPressed: load, icon: const Icon(Icons.refresh)),
+      PopupMenuButton<String>(
+        onSelected: (v) { if (v == 'profile') openProfile(); if (v == 'users') openUsers(); if (v == 'logout') supabase.auth.signOut(); },
+        itemBuilder: (_) => [
+          const PopupMenuItem(value: 'profile', child: ListTile(leading: Icon(Icons.person), title: Text('My profile'))),
+          if (isAdmin) const PopupMenuItem(value: 'users', child: ListTile(leading: Icon(Icons.manage_accounts), title: Text('User management'))),
+          const PopupMenuItem(value: 'logout', child: ListTile(leading: Icon(Icons.logout), title: Text('Sign out'))),
+        ],
+        child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: CircleAvatar(
+          backgroundImage: avatarUrl == null || avatarUrl!.isEmpty ? null : NetworkImage(avatarUrl!),
+          child: avatarUrl == null || avatarUrl!.isEmpty ? const Icon(Icons.person) : null,
+        )),
+      ),
+    ]),
+    floatingActionButton: canAdd ? FloatingActionButton.extended(
+      onPressed: createProgram, icon: const Icon(Icons.add), label: const Text('Create program')) : null,
+    body: loading ? const Center(child: CircularProgressIndicator())
+      : mustChangePassword ? const _PasswordChangeRequired()
+      : error != null ? Center(child: Padding(padding: const EdgeInsets.all(20), child: Text(error!, textAlign: TextAlign.center)))
+      : !canView ? const Center(child: Text('You do not have permission to view programs. Contact an administrator.'))
+      : RefreshIndicator(onRefresh: load, child: programs.isEmpty
+        ? ListView(children: const [SizedBox(height: 180), Center(child: Text('No published programs yet.'))])
+        : ListView.builder(padding: const EdgeInsets.all(12), itemCount: programs.length, itemBuilder: (context, index) {
+          final p = programs[index];
+          final participants = List<Map<String, dynamic>>.from(p['program_participants'] ?? []);
+          final count = (p['participant_count'] as num?)?.toInt() ?? participants.length;
+          final max = (p['max_participants'] as num).toInt();
+          final alreadyAccepted = participants.any((x) => x['user_id'] == supabase.auth.currentUser!.id);
+          final full = count >= max;
+          final closed = _withinCutoff(p);
+          final date = DateFormat('EEE, d MMM yyyy').format(DateTime.parse(p['program_date']));
+          return Card(margin: const EdgeInsets.only(bottom: 12), child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(p['name'] ?? p['program_name'] ?? '', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            _detail(Icons.calendar_today, '$date  ${p['start_time'] ?? ''}'),
+            _detail(Icons.location_on_outlined, p['location'] ?? 'Location not specified'),
+            if ((p['description'] ?? '').toString().isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(p['description'])),
+            const SizedBox(height: 12), LinearProgressIndicator(value: (count / max).clamp(0, 1)),
+            const SizedBox(height: 6), Text('$count / $max participants  •  ${full ? 'Fully booked' : '${max-count} slots available'}'),
+            if (closed) const Padding(padding: EdgeInsets.only(top: 8), child: Text('Accept / Withdraw closed (within 24 hours of start).', style: TextStyle(color: Colors.deepOrange))),
+            if (canEdit || canDelete) Row(children: [
+              if (canEdit) TextButton.icon(onPressed: () => editProgram(p), icon: const Icon(Icons.edit_outlined), label: const Text('Edit')),
+              if (canDelete) TextButton.icon(onPressed: () => deleteProgram(p), icon: const Icon(Icons.delete_outline), label: const Text('Delete')),
+            ]),
+            const SizedBox(height: 8),
+            if (!isAdmin && alreadyAccepted) OutlinedButton.icon(onPressed: closed || full ? null : () => withdraw(p), icon: const Icon(Icons.undo), label: const Text('Withdraw'))
+            else if (!isAdmin && !full) FilledButton.icon(onPressed: closed ? null : () => accept(p), icon: const Icon(Icons.check), label: const Text('Accept program'))
+            else if (!isAdmin && full) const Chip(label: Text('Fully booked')),
+          ])));
+        })),
+  );
+
+  Widget _detail(IconData icon, String value) => Padding(padding: const EdgeInsets.only(top: 4), child: Row(children: [Icon(icon, size: 17), const SizedBox(width: 8), Expanded(child: Text(value))]));
+}
+
+class _PasswordChangeRequired extends StatelessWidget {
+  const _PasswordChangeRequired();
+  @override
+  Widget build(BuildContext context) => Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [
+    const Icon(Icons.lock_reset, size: 52), const SizedBox(height: 12),
+    const Text('Please change your temporary password before continuing.'),
+    const SizedBox(height: 12), FilledButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const UpdatePasswordPage())), child: const Text('Change password')),
+  ])));
+}
+
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({super.key});
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  final name = TextEditingController();
+  final email = TextEditingController();
+  final mobile = TextEditingController();
+  bool loading = true, saving = false;
+  String? avatarUrl;
+
+  @override
+  void initState() { super.initState(); _load(); }
+  @override
+  void dispose() { name.dispose(); email.dispose(); mobile.dispose(); super.dispose(); }
+
+  Future<void> _load() async {
+    try {
+      final user = supabase.auth.currentUser!;
+      final p = await supabase.from('profiles').select('full_name,email,mobile_number,avatar_url').eq('id', user.id).single();
+      name.text = p['full_name'] ?? ''; email.text = user.email ?? p['email'] ?? ''; mobile.text = p['mobile_number'] ?? ''; avatarUrl = p['avatar_url'];
+    } catch (e) { _msg('Could not load profile: $e'); }
+    if (mounted) setState(() => loading = false);
+  }
+
+  void _msg(String s) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s))); }
+
+  Future<void> _pickAvatar() async {
+    final image = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 900);
+    if (image == null) return;
+    setState(() => saving = true);
+    try {
+      final uid = supabase.auth.currentUser!.id;
+      final ext = image.name.contains('.') ? image.name.split('.').last.toLowerCase() : 'jpg';
+      final path = '$uid/avatar.$ext';
+      final bytes = await image.readAsBytes();
+      await supabase.storage.from('avatars').uploadBinary(path, bytes, fileOptions: FileOptions(upsert: true, contentType: image.mimeType ?? 'image/jpeg'));
+      final url = supabase.storage.from('avatars').getPublicUrl(path);
+      await supabase.from('profiles').update({'avatar_url': url}).eq('id', uid);
+      if (mounted) setState(() => avatarUrl = url);
+      _msg('Profile picture updated.');
+    } catch (e) { _msg('Image upload failed: $e'); }
+    if (mounted) setState(() => saving = false);
+  }
+
+  Future<void> _save() async {
+    if (name.text.trim().isEmpty) { _msg('Name is required.'); return; }
+    setState(() => saving = true);
+    try {
+      final uid = supabase.auth.currentUser!.id;
+      await supabase.from('profiles').update({'full_name': name.text.trim(), 'mobile_number': mobile.text.trim().isEmpty ? null : mobile.text.trim()}).eq('id', uid);
+      final newEmail = email.text.trim();
+      if (newEmail.isNotEmpty && newEmail.toLowerCase() != (supabase.auth.currentUser!.email ?? '').toLowerCase()) {
+        await supabase.auth.updateUser(UserAttributes(email: newEmail));
+        _msg('Profile saved. Check your email to confirm the email change.');
+      } else { _msg('Profile saved.'); }
+    } catch (e) { _msg('Could not save profile: $e'); }
+    if (mounted) setState(() => saving = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('My Profile')), body: loading ? const Center(child: CircularProgressIndicator()) : ListView(padding: const EdgeInsets.all(20), children: [
+    Center(child: Column(children: [GestureDetector(onTap: saving ? null : _pickAvatar, child: CircleAvatar(radius: 48, backgroundImage: avatarUrl == null ? null : NetworkImage(avatarUrl!), child: avatarUrl == null ? const Icon(Icons.person, size: 48) : null)), TextButton.icon(onPressed: saving ? null : _pickAvatar, icon: const Icon(Icons.camera_alt), label: const Text('Change picture'))])),
+    TextField(controller: name, decoration: const InputDecoration(labelText: 'Full name', border: OutlineInputBorder())), const SizedBox(height: 12),
+    TextField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email', helperText: 'Changing email requires confirmation.', border: OutlineInputBorder())), const SizedBox(height: 12),
+    TextField(controller: mobile, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Mobile number', border: OutlineInputBorder())), const SizedBox(height: 18),
+    FilledButton(onPressed: saving ? null : _save, child: Text(saving ? 'Saving...' : 'Save profile')),
+    const SizedBox(height: 8), OutlinedButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const UpdatePasswordPage())), child: const Text('Change password')),
+  ]));
+}
+
+class AdminUsersPage extends StatefulWidget {
+  const AdminUsersPage({super.key});
+  @override
+  State<AdminUsersPage> createState() => _AdminUsersPageState();
+}
+
+class _AdminUsersPageState extends State<AdminUsersPage> {
+  bool loading = true;
+  List<Map<String, dynamic>> users = [];
+  @override
+  void initState() { super.initState(); _load(); }
+  void _msg(String s) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s))); }
+  Future<void> _load() async {
+    try { users = List<Map<String, dynamic>>.from(await supabase.from('profiles').select('id,full_name,email,mobile_number,role,is_active,can_view_program,can_add_program,can_edit_program,can_delete_program,must_change_password').order('full_name')); }
+    catch (e) { _msg('Could not load users: $e'); }
+    if (mounted) setState(() => loading = false);
+  }
+  Future<void> _createUser() async {
+    final result = await showDialog<Map<String,String>>(context: context, builder: (_) => const _CreateUserDialog());
+    if (result == null) return;
+    try {
+      final response = await supabase.functions.invoke('admin-create-user', body: result);
+      if (response.status < 200 || response.status >= 300) throw Exception(response.data);
+      _msg('User created. Ask the user to sign in and change the temporary password.'); await _load();
+    } catch (e) { _msg('User creation failed: $e'); }
+  }
+  Future<void> _editUser(Map<String,dynamic> user) async {
+    if (user['role'] == 'admin') { _msg('Administrator accounts retain all permissions.'); return; }
+    final result = await showDialog<Map<String,dynamic>>(context: context, builder: (_) => _UserPermissionDialog(user: user));
+    if (result == null) return;
+    try { await supabase.from('profiles').update(result).eq('id', user['id']); _msg('User permissions updated.'); await _load(); }
+    catch (e) { _msg('Could not update user: $e'); }
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('User Management')), floatingActionButton: FloatingActionButton.extended(onPressed: _createUser, icon: const Icon(Icons.person_add), label: const Text('Add user')), body: loading ? const Center(child: CircularProgressIndicator()) : RefreshIndicator(onRefresh: _load, child: ListView.builder(padding: const EdgeInsets.all(12), itemCount: users.length, itemBuilder: (_, i) {
+    final u = users[i]; final admin = u['role'] == 'admin';
+    return Card(child: ListTile(leading: const CircleAvatar(child: Icon(Icons.person)), title: Text(u['full_name'] ?? ''), subtitle: Text('${u['email']}\n${u['is_active'] == true ? 'Active' : 'Inactive'}${admin ? ' • Administrator' : ''}'), isThreeLine: true, trailing: IconButton(icon: const Icon(Icons.edit), onPressed: admin ? null : () => _editUser(u))));
+  })));
+}
+
+class _CreateUserDialog extends StatefulWidget { const _CreateUserDialog(); @override State<_CreateUserDialog> createState() => _CreateUserDialogState(); }
+class _CreateUserDialogState extends State<_CreateUserDialog> {
+  final name = TextEditingController(), email = TextEditingController(), password = TextEditingController();
+  @override void dispose() { name.dispose(); email.dispose(); password.dispose(); super.dispose(); }
+  @override Widget build(BuildContext context) => AlertDialog(title: const Text('Create user'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: name, decoration: const InputDecoration(labelText: 'Full name')), TextField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email')), TextField(controller: password, obscureText: true, decoration: const InputDecoration(labelText: 'Temporary password (min 8 characters)'))])), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')), FilledButton(onPressed: () { if (name.text.trim().isEmpty || !email.text.contains('@') || password.text.length < 8) return; Navigator.pop(context, {'full_name': name.text.trim(), 'email': email.text.trim(), 'password': password.text}); }, child: const Text('Create'))]);
+}
+
+class _UserPermissionDialog extends StatefulWidget { final Map<String,dynamic> user; const _UserPermissionDialog({required this.user}); @override State<_UserPermissionDialog> createState() => _UserPermissionDialogState(); }
+class _UserPermissionDialogState extends State<_UserPermissionDialog> {
+  late final TextEditingController fullName = TextEditingController(text: widget.user['full_name'] ?? '');
+  late final TextEditingController mobileNumber = TextEditingController(text: widget.user['mobile_number'] ?? '');
+  @override void dispose() { fullName.dispose(); mobileNumber.dispose(); super.dispose(); }
+  late bool view = widget.user['can_view_program'] == true;
+  late bool add = widget.user['can_add_program'] == true;
+  late bool edit = widget.user['can_edit_program'] == true;
+  late bool delete = widget.user['can_delete_program'] == true;
+  late bool active = widget.user['is_active'] == true;
+  @override Widget build(BuildContext context) => AlertDialog(title: Text('Permissions: ${widget.user['full_name']}'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: fullName, decoration: const InputDecoration(labelText: 'Full name')), TextField(controller: mobileNumber, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Mobile number')), SwitchListTile(title: const Text('Active account'), value: active, onChanged: (v) => setState(() => active = v)), const Divider(), CheckboxListTile(title: const Text('View programs'), value: view, onChanged: (v) => setState(() => view = v ?? false)), CheckboxListTile(title: const Text('Add programs'), value: add, onChanged: (v) => setState(() => add = v ?? false)), CheckboxListTile(title: const Text('Edit programs'), value: edit, onChanged: (v) => setState(() => edit = v ?? false)), CheckboxListTile(title: const Text('Delete programs'), value: delete, onChanged: (v) => setState(() => delete = v ?? false))])), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(context, {'full_name': fullName.text.trim(), 'mobile_number': mobileNumber.text.trim().isEmpty ? null : mobileNumber.text.trim(), 'is_active': active, 'can_view_program': view, 'can_add_program': add, 'can_edit_program': edit, 'can_delete_program': delete}), child: const Text('Save'))]);
+}
+
+
+class EditProgramPage extends StatefulWidget {
+  final Map<String, dynamic> program;
+  const EditProgramPage({super.key, required this.program});
+  @override State<EditProgramPage> createState() => _EditProgramPageState();
+}
+class _EditProgramPageState extends State<EditProgramPage> {
+  final formKey = GlobalKey<FormState>();
+  late final TextEditingController name = TextEditingController(text: widget.program['name'] ?? widget.program['program_name'] ?? '');
+  late final TextEditingController location = TextEditingController(text: widget.program['location'] ?? '');
+  late final TextEditingController description = TextEditingController(text: widget.program['description'] ?? '');
+  late final TextEditingController capacity = TextEditingController(text: '${widget.program['max_participants']}');
+  late DateTime date = DateTime.parse(widget.program['program_date']);
+  late TimeOfDay time = _parseTime(widget.program['start_time'].toString());
+  bool saving = false;
+  TimeOfDay _parseTime(String value) { final p=value.split(':'); return TimeOfDay(hour:int.parse(p[0]), minute:int.parse(p[1])); }
+  @override void dispose() { name.dispose(); location.dispose(); description.dispose(); capacity.dispose(); super.dispose(); }
+  Future<void> save() async {
+    if (!formKey.currentState!.validate()) return;
+    setState(() => saving=true);
+    try {
+      await supabase.from('programs').update({
+        'name': name.text.trim(), 'program_date': DateFormat('yyyy-MM-dd').format(date),
+        'start_time': '${time.hour.toString().padLeft(2,'0')}:${time.minute.toString().padLeft(2,'0')}:00',
+        'location': location.text.trim(), 'description': description.text.trim(),
+        'max_participants': int.parse(capacity.text),
+      }).eq('id', widget.program['id']);
+      if (mounted) Navigator.pop(context,true);
+    } catch(e) { if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update program: $e'))); }
+    if(mounted) setState(()=>saving=false);
+  }
+  @override Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('Edit program')), body: Form(key:formKey, child: ListView(padding: const EdgeInsets.all(16), children: [
+    TextFormField(controller:name, decoration: const InputDecoration(labelText:'Program name',border:OutlineInputBorder()), validator:(v)=>v==null||v.trim().isEmpty?'Enter program name':null),
+    const SizedBox(height:12), OutlinedButton.icon(onPressed:() async { final d=await showDatePicker(context:context, firstDate:DateTime.now(), lastDate:DateTime.now().add(const Duration(days:3650)), initialDate:date); if(d!=null)setState(()=>date=d); }, icon:const Icon(Icons.calendar_month), label:Text(DateFormat('d MMM yyyy').format(date))),
+    OutlinedButton.icon(onPressed:() async { final t=await showTimePicker(context:context, initialTime:time); if(t!=null)setState(()=>time=t); }, icon:const Icon(Icons.access_time), label:Text(time.format(context))),
+    const SizedBox(height:12), TextFormField(controller:location, decoration:const InputDecoration(labelText:'Location',border:OutlineInputBorder()), validator:(v)=>v==null||v.trim().isEmpty?'Enter location':null),
+    const SizedBox(height:12), TextFormField(controller:capacity, keyboardType:TextInputType.number, decoration:const InputDecoration(labelText:'Maximum participants',border:OutlineInputBorder()), validator:(v){final n=int.tryParse(v??'');return n==null||n<1?'Enter a positive whole number':null;}),
+    const SizedBox(height:12), TextFormField(controller:description,maxLines:3,decoration:const InputDecoration(labelText:'Description',border:OutlineInputBorder())),
+    const SizedBox(height:20), FilledButton(onPressed:saving?null:save, child:Text(saving?'Saving...':'Save changes')),
+  ])));
+}
+
+class CreateProgramPage extends StatefulWidget {
+  const CreateProgramPage({super.key});
+  @override
+  State<CreateProgramPage> createState() => _CreateProgramPageState();
+}
+
+class _CreateProgramPageState extends State<CreateProgramPage> {
+  final formKey = GlobalKey<FormState>();
+  final name = TextEditingController();
+  final location = TextEditingController();
+  final description = TextEditingController();
+  final capacity = TextEditingController(text: '10');
+  DateTime? date;
+  TimeOfDay? time;
+  bool saving = false;
+
+  @override
+  void dispose() {
+    name.dispose();
+    location.dispose();
+    description.dispose();
+    capacity.dispose();
+    super.dispose();
+  }
+
+  Future<void> save() async {
+    if (!formKey.currentState!.validate() || date == null || time == null)
+      return;
+    setState(() => saving = true);
+    try {
+      final user = supabase.auth.currentUser!;
+      await supabase.from('programs').insert({
+        'name': name.text.trim(),
+        'program_date': DateFormat('yyyy-MM-dd').format(date!),
+        'start_time':
+            '${time!.hour.toString().padLeft(2, '0')}:${time!.minute.toString().padLeft(2, '0')}:00',
+        'location': location.text.trim(),
+        'description': description.text.trim(),
+        'max_participants': int.parse(capacity.text),
+        'status': 'Published',
+        'created_by': user.id,
+      });
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not create program: $e')));
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Create program')),
+        body: Form(
+            key: formKey,
+            child: ListView(padding: const EdgeInsets.all(16), children: [
+              TextFormField(
+                  controller: name,
+                  decoration: const InputDecoration(
+                      labelText: 'Program name *',
+                      border: OutlineInputBorder()),
+                  validator: (v) => v == null || v.trim().isEmpty
+                      ? 'Enter program name'
+                      : null),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                  onPressed: () async {
+                    final d = await showDatePicker(
+                        context: context,
+                        firstDate: DateTime.now(),
+                        lastDate:
+                            DateTime.now().add(const Duration(days: 3650)),
+                        initialDate: DateTime.now());
+                    if (d != null) setState(() => date = d);
+                  },
+                  icon: const Icon(Icons.calendar_month),
+                  label: Text(date == null
+                      ? 'Select program date *'
+                      : DateFormat('d MMM yyyy').format(date!))),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                  onPressed: () async {
+                    final t = await showTimePicker(
+                        context: context, initialTime: TimeOfDay.now());
+                    if (t != null) setState(() => time = t);
+                  },
+                  icon: const Icon(Icons.access_time),
+                  label: Text(time == null
+                      ? 'Select start time *'
+                      : time!.format(context))),
+              const SizedBox(height: 12),
+              TextFormField(
+                  controller: location,
+                  decoration: const InputDecoration(
+                      labelText: 'Location *', border: OutlineInputBorder()),
+                  validator: (v) =>
+                      v == null || v.trim().isEmpty ? 'Enter location' : null),
+              const SizedBox(height: 12),
+              TextFormField(
+                  controller: capacity,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                      labelText: 'Maximum participants *',
+                      border: OutlineInputBorder()),
+                  validator: (v) {
+                    final n = int.tryParse(v ?? '');
+                    return n == null || n < 1
+                        ? 'Enter a positive whole number'
+                        : null;
+                  }),
+              const SizedBox(height: 12),
+              TextFormField(
+                  controller: description,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                      labelText: 'Description', border: OutlineInputBorder())),
+              const SizedBox(height: 20),
+              FilledButton(
+                  onPressed: saving ? null : save,
+                  child: Text(saving ? 'Publishing...' : 'Publish program')),
+              const SizedBox(height: 8),
+              const Text(
+                  'This publishes the program immediately to all active users.',
+                  style: TextStyle(color: Colors.black54)),
+            ])),
+      );
+}
+
+
+class UpdatePasswordPage extends StatefulWidget {
+  const UpdatePasswordPage({super.key});
+
+  @override
+  State<UpdatePasswordPage> createState() => _UpdatePasswordPageState();
+}
+
+class _UpdatePasswordPageState extends State<UpdatePasswordPage> {
+  final password = TextEditingController();
+  final confirmPassword = TextEditingController();
+
+  bool loading = false;
+  bool showPassword = false;
+  bool showConfirmPassword = false;
+  String? error;
+
+  @override
+  void dispose() {
+    password.dispose();
+    confirmPassword.dispose();
+    super.dispose();
+  }
+
+  Future<void> updatePassword() async {
+    final newPassword = password.text;
+    final confirmation = confirmPassword.text;
+
+    if (newPassword.length < 8) {
+      setState(() => error = 'Password must contain at least 8 characters.');
+      return;
+    }
+
+    if (newPassword != confirmation) {
+      setState(() => error = 'Passwords do not match.');
+      return;
+    }
+
+    setState(() {
+      loading = true;
+      error = null;
+    });
+
+    try {
+      await supabase.auth.updateUser(
+        UserAttributes(password: newPassword),
+      );
+      try { await supabase.rpc('complete_initial_password_change'); } catch (_) { /* Recovery flows may not have this flag set. */ }
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Password updated successfully. Please sign in.'),
+        ),
+      );
+      await supabase.auth.signOut();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => error = e.message);
+    } catch (e) {
+      if (mounted) setState(() => error = 'Password update failed: $e');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Set New Password')),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Icon(Icons.lock_reset, size: 64, color: Colors.teal),
+                const SizedBox(height: 20),
+                Text(
+                  'Create a new password',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+                const SizedBox(height: 24),
+                TextField(
+                  controller: password,
+                  obscureText: !showPassword,
+                  decoration: InputDecoration(
+                    labelText: 'New password',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(icon: Icon(showPassword ? Icons.visibility_off : Icons.visibility), onPressed: () => setState(() => showPassword = !showPassword)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: confirmPassword,
+                  obscureText: !showConfirmPassword,
+                  onSubmitted: (_) => updatePassword(),
+                  decoration: InputDecoration(
+                    labelText: 'Confirm new password',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(icon: Icon(showConfirmPassword ? Icons.visibility_off : Icons.visibility), onPressed: () => setState(() => showConfirmPassword = !showConfirmPassword)),
+                  ),
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 12),
+                  Text(error!, style: const TextStyle(color: Colors.red)),
+                ],
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed: loading ? null : updatePassword,
+                  child: Text(loading ? 'Updating...' : 'Update Password'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

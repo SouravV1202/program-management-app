@@ -1,0 +1,6 @@
+{
+  "version": "1.0.1",
+  "build_number": 2,
+  "apk_path": "program-manager-1.0.1.apk",
+  "release_notes": "Added user permissions, profile management and program cutoff updates."
+}

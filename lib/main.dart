@@ -9,12 +9,15 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'theme/app_theme.dart';
+import 'theme/theme_controller.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await ThemeController.load();
   if (supabaseUrl.isEmpty || supabaseAnonKey.isEmpty) {
     runApp(const ConfigurationApp());
     return;
@@ -191,13 +194,21 @@ class ConfigurationApp extends StatelessWidget {
 
 class ProgramManagementApp extends StatelessWidget {
   const ProgramManagementApp({super.key});
+
   @override
-  Widget build(BuildContext context) => MaterialApp(
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: ThemeController.mode,
+      builder: (context, themeMode, _) => MaterialApp(
         title: 'Program Manager',
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
+        themeMode: themeMode,
         home: const AuthGate(),
-      );
+      ),
+    );
+  }
 }
 
 final supabase = Supabase.instance.client;
@@ -498,6 +509,14 @@ class _HomePageState extends State<HomePage> {
     bottomNavigationBar: const SafeArea(child: AppUpdateBanner()),
     appBar: AppBar(title: const Text('Programs'), actions: [
       IconButton(tooltip: 'Refresh', onPressed: load, icon: const Icon(Icons.refresh)),
+      ValueListenableBuilder<ThemeMode>(
+        valueListenable: ThemeController.mode,
+        builder: (context, mode, _) => IconButton(
+          tooltip: mode == ThemeMode.dark ? 'Switch to light theme' : 'Switch to dark theme',
+          onPressed: ThemeController.toggle,
+          icon: Icon(mode == ThemeMode.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
+        ),
+      ),
       PopupMenuButton<String>(
         onSelected: (v) { if (v == 'profile') openProfile(); if (v == 'users') openUsers(); if (v == 'logout') supabase.auth.signOut(); },
         itemBuilder: (_) => [
@@ -631,6 +650,19 @@ class _ProfilePageState extends State<ProfilePage> {
     TextField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email', helperText: 'Changing email requires confirmation.', border: OutlineInputBorder())), const SizedBox(height: 12),
     TextField(controller: mobile, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Mobile number', border: OutlineInputBorder())), const SizedBox(height: 18),
     FilledButton(onPressed: saving ? null : _save, child: Text(saving ? 'Saving...' : 'Save profile')),
+    const SizedBox(height: 12),
+    ValueListenableBuilder<ThemeMode>(
+      valueListenable: ThemeController.mode,
+      builder: (context, mode, _) => Card(
+        child: SwitchListTile(
+          secondary: Icon(mode == ThemeMode.dark ? Icons.dark_mode_outlined : Icons.light_mode_outlined),
+          title: const Text('Dark theme'),
+          subtitle: const Text('Use the premium dark appearance'),
+          value: mode == ThemeMode.dark,
+          onChanged: (enabled) => ThemeController.setMode(enabled ? ThemeMode.dark : ThemeMode.light),
+        ),
+      ),
+    ),
     const SizedBox(height: 8), OutlinedButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const UpdatePasswordPage())), child: const Text('Change password')),
   ]));
 }

@@ -11,6 +11,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'theme/app_theme.dart';
 import 'theme/theme_controller.dart';
+import 'poster/poster_generator_page.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -486,9 +487,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> openPoster(Map<String, dynamic> program) async {
-    await showDialog<void>(
-      context: context,
-      builder: (_) => PosterParticipantsDialog(program: program),
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => PosterGeneratorPage(program: program)),
     );
   }
 

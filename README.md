@@ -55,3 +55,15 @@ Expected APK path:
 - The app is a starter, not a production-certified release. Complete security review, test the SQL in a non-production Supabase project, and test on physical Android devices before deployment.
 - The first admin is provisioned manually. The included Edge Function supports admin-created normal user accounts.
 - The current mobile UI is a functional starting point; editing/cancellation, admin participant management, user-management UI, and the Angular web app remain to be implemented.
+
+## Poster Generator
+
+The program card's `POSTER` action opens the poster preview and export screen. It loads accepted participants through `get_program_poster_participants`, orders them by `accepted_at` and then `user_id`, and supports PNG/PDF sharing. See `docs/poster-generator-implementation.md` for setup and verification notes.
+
+Before testing, ensure the poster permission/data migration in `supabase/migrations/20261230_poster_generation_permission_and_data.sql` has been applied to the Supabase project, then run `flutter pub get`.
+
+## Poster Generator
+
+The program card's `POSTER` action opens the poster preview and export screen. It loads accepted participants through `get_program_poster_participants`, orders them by `accepted_at` and then `user_id`, and supports PNG/PDF sharing. See `docs/poster-generator-implementation.md` for setup and verification notes.
+
+Before testing, ensure the poster permission/data migration in `supabase/migrations/20261230_poster_generation_permission_and_data.sql` has been applied to the Supabase project, then run `flutter pub get`.

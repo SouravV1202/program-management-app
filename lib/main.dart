@@ -399,6 +399,7 @@ class _HomePageState extends State<HomePage> {
   bool canAdd = false;
   bool canEdit = false;
   bool canDelete = false;
+  bool canGeneratePoster = false;
   bool mustChangePassword = false;
   String displayName = '';
   String? avatarUrl;
@@ -416,7 +417,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final user = supabase.auth.currentUser!;
       final profile = await supabase.from('profiles').select(
-        'full_name,role,is_active,avatar_url,can_view_program,can_add_program,can_edit_program,can_delete_program,must_change_password'
+        'full_name,role,is_active,avatar_url,can_view_program,can_add_program,can_edit_program,can_delete_program,can_generate_poster,must_change_password'
       ).eq('id', user.id).single();
       if (profile['is_active'] != true) {
         await supabase.auth.signOut();
@@ -427,6 +428,7 @@ class _HomePageState extends State<HomePage> {
       canAdd = isAdmin || profile['can_add_program'] == true;
       canEdit = isAdmin || profile['can_edit_program'] == true;
       canDelete = isAdmin || profile['can_delete_program'] == true;
+      canGeneratePoster = isAdmin || profile['can_generate_poster'] == true;
       mustChangePassword = profile['must_change_password'] == true;
       displayName = profile['full_name']?.toString() ?? '';
       avatarUrl = profile['avatar_url']?.toString();
@@ -481,6 +483,13 @@ class _HomePageState extends State<HomePage> {
   Future<void> editProgram(Map<String, dynamic> program) async {
     final result = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => EditProgramPage(program: program)));
     if (result == true) load();
+  }
+
+  Future<void> openPoster(Map<String, dynamic> program) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => PosterParticipantsDialog(program: program),
+    );
   }
 
   Future<void> deleteProgram(Map<String, dynamic> program) async {
@@ -556,6 +565,15 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 12), LinearProgressIndicator(value: (count / max).clamp(0, 1)),
             const SizedBox(height: 6), Text('$count / $max participants  •  ${full ? 'Fully booked' : '${max-count} slots available'}'),
             if (closed) const Padding(padding: EdgeInsets.only(top: 8), child: Text('Accept / Withdraw closed (within 24 hours of start).', style: TextStyle(color: Colors.deepOrange))),
+            if (canGeneratePoster)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () => openPoster(p),
+                  icon: const Icon(Icons.image_outlined),
+                  label: const Text('POSTER'),
+                ),
+              ),
             if (canEdit || canDelete) Row(children: [
               if (canEdit) TextButton.icon(onPressed: () => editProgram(p), icon: const Icon(Icons.edit_outlined), label: const Text('Edit')),
               if (canDelete) TextButton.icon(onPressed: () => deleteProgram(p), icon: const Icon(Icons.delete_outline), label: const Text('Delete')),
@@ -680,7 +698,7 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
   void initState() { super.initState(); _load(); }
   void _msg(String s) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s))); }
   Future<void> _load() async {
-    try { users = List<Map<String, dynamic>>.from(await supabase.from('profiles').select('id,full_name,email,mobile_number,role,is_active,can_view_program,can_add_program,can_edit_program,can_delete_program,must_change_password').order('full_name')); }
+    try { users = List<Map<String, dynamic>>.from(await supabase.from('profiles').select('id,full_name,email,mobile_number,role,is_active,can_view_program,can_add_program,can_edit_program,can_delete_program,can_generate_poster,must_change_password').order('full_name')); }
     catch (e) { _msg('Could not load users: $e'); }
     if (mounted) setState(() => loading = false);
   }
@@ -723,8 +741,132 @@ class _UserPermissionDialogState extends State<_UserPermissionDialog> {
   late bool add = widget.user['can_add_program'] == true;
   late bool edit = widget.user['can_edit_program'] == true;
   late bool delete = widget.user['can_delete_program'] == true;
+  late bool poster = widget.user['can_generate_poster'] == true;
   late bool active = widget.user['is_active'] == true;
-  @override Widget build(BuildContext context) => AlertDialog(title: Text('Permissions: ${widget.user['full_name']}'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: fullName, decoration: const InputDecoration(labelText: 'Full name')), TextField(controller: mobileNumber, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Mobile number')), SwitchListTile(title: const Text('Active account'), value: active, onChanged: (v) => setState(() => active = v)), const Divider(), CheckboxListTile(title: const Text('View programs'), value: view, onChanged: (v) => setState(() => view = v ?? false)), CheckboxListTile(title: const Text('Add programs'), value: add, onChanged: (v) => setState(() => add = v ?? false)), CheckboxListTile(title: const Text('Edit programs'), value: edit, onChanged: (v) => setState(() => edit = v ?? false)), CheckboxListTile(title: const Text('Delete programs'), value: delete, onChanged: (v) => setState(() => delete = v ?? false))])), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(context, {'full_name': fullName.text.trim(), 'mobile_number': mobileNumber.text.trim().isEmpty ? null : mobileNumber.text.trim(), 'is_active': active, 'can_view_program': view, 'can_add_program': add, 'can_edit_program': edit, 'can_delete_program': delete}), child: const Text('Save'))]);
+  @override Widget build(BuildContext context) => AlertDialog(title: Text('Permissions: ${widget.user['full_name']}'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: fullName, decoration: const InputDecoration(labelText: 'Full name')), TextField(controller: mobileNumber, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Mobile number')), SwitchListTile(title: const Text('Active account'), value: active, onChanged: (v) => setState(() => active = v)), const Divider(), CheckboxListTile(title: const Text('View programs'), value: view, onChanged: (v) => setState(() => view = v ?? false)), CheckboxListTile(title: const Text('Add programs'), value: add, onChanged: (v) => setState(() => add = v ?? false)), CheckboxListTile(title: const Text('Edit programs'), value: edit, onChanged: (v) => setState(() => edit = v ?? false)), CheckboxListTile(title: const Text('Delete programs'), value: delete, onChanged: (v) => setState(() => delete = v ?? false)), CheckboxListTile(title: const Text('Generate posters'), subtitle: const Text('Allow this user to generate program posters'), value: poster, onChanged: (v) => setState(() => poster = v ?? false))])), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(context, {'full_name': fullName.text.trim(), 'mobile_number': mobileNumber.text.trim().isEmpty ? null : mobileNumber.text.trim(), 'is_active': active, 'can_view_program': view, 'can_add_program': add, 'can_edit_program': edit, 'can_delete_program': delete, 'can_generate_poster': poster}), child: const Text('Save'))]);
+}
+
+
+class PosterParticipantsDialog extends StatefulWidget {
+  final Map<String, dynamic> program;
+  const PosterParticipantsDialog({super.key, required this.program});
+
+  @override
+  State<PosterParticipantsDialog> createState() => _PosterParticipantsDialogState();
+}
+
+class _PosterParticipantsDialogState extends State<PosterParticipantsDialog> {
+  late Future<List<Map<String, dynamic>>> participantsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    participantsFuture = _loadParticipants();
+  }
+
+  Future<List<Map<String, dynamic>>> _loadParticipants() async {
+    final result = await supabase.rpc(
+      'get_program_poster_participants',
+      params: {'p_program_id': widget.program['id']},
+    );
+    return List<Map<String, dynamic>>.from(result as List);
+  }
+
+  String _acceptedAt(dynamic value) {
+    if (value == null) return 'Acceptance time unavailable';
+    final parsed = DateTime.tryParse(value.toString());
+    if (parsed == null) return value.toString();
+    return DateFormat('d MMM yyyy, h:mm a').format(parsed.toLocal());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final programName = (widget.program['name'] ??
+            widget.program['program_name'] ?? 'Program')
+        .toString();
+    return AlertDialog(
+      title: Text('Poster participants'),
+      content: SizedBox(
+        width: 520,
+        child: FutureBuilder<List<Map<String, dynamic>>>(
+          future: participantsFuture,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const SizedBox(
+                height: 120,
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            if (snapshot.hasError) {
+              return SizedBox(
+                height: 120,
+                child: Center(
+                  child: Text(
+                    'Could not load poster participants.\n${snapshot.error}',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              );
+            }
+            final participants = snapshot.data ?? [];
+            if (participants.isEmpty) {
+              return const SizedBox(
+                height: 100,
+                child: Center(child: Text('No accepted participants yet.')),
+              );
+            }
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(programName,
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text('${participants.length} accepted participant(s)'),
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 360),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: participants.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final participant = participants[index];
+                      final name =
+                          (participant['full_name'] ?? 'Unnamed participant')
+                              .toString();
+                      final avatar = participant['avatar_url']?.toString();
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: CircleAvatar(
+                          backgroundImage:
+                              avatar != null && avatar.trim().isNotEmpty
+                                  ? NetworkImage(avatar)
+                                  : null,
+                          child: avatar == null || avatar.trim().isEmpty
+                              ? const Icon(Icons.person_outline)
+                              : null,
+                        ),
+                        title: Text(name),
+                        subtitle: Text(_acceptedAt(participant['accepted_at'])),
+                        trailing: Text('#${index + 1}'),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Close'),
+        ),
+      ],
+    );
+  }
 }
 
 

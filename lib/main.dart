@@ -214,6 +214,16 @@ class ProgramManagementApp extends StatelessWidget {
 
 final supabase = Supabase.instance.client;
 
+Future<List<Map<String, dynamic>>> fetchActiveTemples() async {
+  final rows = await supabase
+      .from('temples')
+      .select('id, temple_name, lord_name, location')
+      .eq('is_active', true)
+      .order('temple_name');
+  return List<Map<String, dynamic>>.from(rows);
+}
+
+
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
 
@@ -435,7 +445,7 @@ class _HomePageState extends State<HomePage> {
       avatarUrl = profile['avatar_url']?.toString();
       if (canView) {
         programs = List<Map<String, dynamic>>.from(await supabase
-          .from('programs').select('*, program_participants(user_id)')
+          .from('programs').select('*, program_participants(user_id), temples(temple_name,lord_name)')
           .eq('status', 'Published').order('program_date'));
         for (final p in programs) {
           p['participant_count'] = await supabase.rpc(
@@ -513,6 +523,11 @@ class _HomePageState extends State<HomePage> {
     load();
   }
 
+  Future<void> openTemples() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AdminTemplesPage()));
+    load();
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     bottomNavigationBar: const SafeArea(child: AppUpdateBanner()),
@@ -527,10 +542,11 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
       PopupMenuButton<String>(
-        onSelected: (v) { if (v == 'profile') openProfile(); if (v == 'users') openUsers(); if (v == 'logout') supabase.auth.signOut(); },
+        onSelected: (v) { if (v == 'profile') openProfile(); if (v == 'users') openUsers(); if (v == 'temples') openTemples(); if (v == 'logout') supabase.auth.signOut(); },
         itemBuilder: (_) => [
           const PopupMenuItem(value: 'profile', child: ListTile(leading: Icon(Icons.person), title: Text('My profile'))),
           if (isAdmin) const PopupMenuItem(value: 'users', child: ListTile(leading: Icon(Icons.manage_accounts), title: Text('User management'))),
+          if (isAdmin) const PopupMenuItem(value: 'temples', child: ListTile(leading: Icon(Icons.temple_hindu), title: Text('Temple management'))),
           const PopupMenuItem(value: 'logout', child: ListTile(leading: Icon(Icons.logout), title: Text('Sign out'))),
         ],
         child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: CircleAvatar(
@@ -628,23 +644,81 @@ class _ProfilePageState extends State<ProfilePage> {
 
   void _msg(String s) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s))); }
 
+
   Future<void> _pickAvatar() async {
-    final image = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 900);
-    if (image == null) return;
+    final image = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 82,
+      maxWidth: 900,
+    );
+
+    if (image == null || !mounted) return;
+
     setState(() => saving = true);
+
     try {
-      final uid = supabase.auth.currentUser!.id;
-      final ext = image.name.contains('.') ? image.name.split('.').last.toLowerCase() : 'jpg';
+      final user = supabase.auth.currentUser;
+      if (user == null) {
+        throw Exception('User is not authenticated.');
+      }
+
+      final uid = user.id;
+      final ext = image.name.contains('.')
+          ? image.name.split('.').last.toLowerCase()
+          : 'jpg';
+
       final path = '$uid/avatar.$ext';
       final bytes = await image.readAsBytes();
-      await supabase.storage.from('avatars').uploadBinary(path, bytes, fileOptions: FileOptions(upsert: true, contentType: image.mimeType ?? 'image/jpeg'));
-      final url = supabase.storage.from('avatars').getPublicUrl(path);
-      await supabase.from('profiles').update({'avatar_url': url}).eq('id', uid);
-      if (mounted) setState(() => avatarUrl = url);
-      _msg('Profile picture updated.');
-    } catch (e) { _msg('Image upload failed: $e'); }
-    if (mounted) setState(() => saving = false);
+
+      await supabase.storage.from('avatars').uploadBinary(
+        path,
+        bytes,
+        fileOptions: FileOptions(
+          upsert: true,
+          contentType: image.mimeType ?? 'image/jpeg',
+        ),
+      );
+
+      final url = supabase.storage
+          .from('avatars')
+          .getPublicUrl(path);
+
+      // Request the updated row to verify that RLS allowed the update.
+      final updatedProfile = await supabase
+          .from('profiles')
+          .update({'avatar_url': url})
+          .eq('id', uid)
+          .select('id, avatar_url')
+          .maybeSingle();
+
+      if (updatedProfile == null) {
+        throw Exception(
+          'Profile URL was not saved. Check profiles UPDATE RLS policies.',
+        );
+      }
+
+      final savedUrl = updatedProfile['avatar_url']?.toString();
+
+      if (savedUrl == null || savedUrl.isEmpty) {
+        throw Exception('Avatar URL was not returned by the database.');
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        avatarUrl = savedUrl;
+      });
+
+      _msg('Profile picture updated successfully.');
+    } catch (e) {
+      _msg('Image upload failed: $e');
+    } finally {
+      if (mounted) {
+        setState(() => saving = false);
+      }
+    }
   }
+
 
   Future<void> _save() async {
     if (name.text.trim().isEmpty) { _msg('Name is required.'); return; }
@@ -883,7 +957,35 @@ class _EditProgramPageState extends State<EditProgramPage> {
   late final TextEditingController capacity = TextEditingController(text: '${widget.program['max_participants']}');
   late DateTime date = DateTime.parse(widget.program['program_date']);
   late TimeOfDay time = _parseTime(widget.program['start_time'].toString());
+  late String? selectedTempleId;
+  List<Map<String, dynamic>> temples = [];
+  bool templesLoading = true;
   bool saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    selectedTempleId = widget.program['temple_id']?.toString();
+    _loadTemples();
+  }
+
+  Future<void> _loadTemples() async {
+    try {
+      final rows = await fetchActiveTemples();
+      if (!mounted) return;
+      setState(() {
+        temples = rows;
+        if (selectedTempleId != null &&
+            !temples.any((t) => t['id'].toString() == selectedTempleId)) {
+          selectedTempleId = null;
+        }
+        templesLoading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => templesLoading = false);
+    }
+  }
+
   TimeOfDay _parseTime(String value) { final p=value.split(':'); return TimeOfDay(hour:int.parse(p[0]), minute:int.parse(p[1])); }
   @override void dispose() { name.dispose(); location.dispose(); description.dispose(); capacity.dispose(); super.dispose(); }
   Future<void> save() async {
@@ -895,6 +997,7 @@ class _EditProgramPageState extends State<EditProgramPage> {
         'start_time': '${time.hour.toString().padLeft(2,'0')}:${time.minute.toString().padLeft(2,'0')}:00',
         'location': location.text.trim(), 'description': description.text.trim(),
         'max_participants': int.parse(capacity.text),
+        'temple_id': selectedTempleId,
       }).eq('id', widget.program['id']);
       if (mounted) Navigator.pop(context,true);
     } catch(e) { if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update program: $e'))); }
@@ -905,10 +1008,185 @@ class _EditProgramPageState extends State<EditProgramPage> {
     const SizedBox(height:12), OutlinedButton.icon(onPressed:() async { final d=await showDatePicker(context:context, firstDate:DateTime.now(), lastDate:DateTime.now().add(const Duration(days:3650)), initialDate:date); if(d!=null)setState(()=>date=d); }, icon:const Icon(Icons.calendar_month), label:Text(DateFormat('d MMM yyyy').format(date))),
     OutlinedButton.icon(onPressed:() async { final t=await showTimePicker(context:context, initialTime:time); if(t!=null)setState(()=>time=t); }, icon:const Icon(Icons.access_time), label:Text(time.format(context))),
     const SizedBox(height:12), TextFormField(controller:location, decoration:const InputDecoration(labelText:'Location',border:OutlineInputBorder()), validator:(v)=>v==null||v.trim().isEmpty?'Enter location':null),
+    const SizedBox(height:12),
+    if (templesLoading) const LinearProgressIndicator()
+    else DropdownButtonFormField<String>(
+      value: selectedTempleId,
+      decoration: const InputDecoration(labelText: 'Temple (optional)', border: OutlineInputBorder()),
+      items: [
+        const DropdownMenuItem<String>(value: null, child: Text('No temple selected')),
+        ...temples.map((temple) => DropdownMenuItem<String>(
+          value: temple['id'].toString(),
+          child: Text('${temple['temple_name']} — ${temple['lord_name']}', overflow: TextOverflow.ellipsis),
+        )),
+      ],
+      onChanged: (value) => setState(() => selectedTempleId = value),
+    ),
     const SizedBox(height:12), TextFormField(controller:capacity, keyboardType:TextInputType.number, decoration:const InputDecoration(labelText:'Maximum participants',border:OutlineInputBorder()), validator:(v){final n=int.tryParse(v??'');return n==null||n<1?'Enter a positive whole number':null;}),
     const SizedBox(height:12), TextFormField(controller:description,maxLines:3,decoration:const InputDecoration(labelText:'Description',border:OutlineInputBorder())),
     const SizedBox(height:20), FilledButton(onPressed:saving?null:save, child:Text(saving?'Saving...':'Save changes')),
   ])));
+}
+
+
+class AdminTemplesPage extends StatefulWidget {
+  const AdminTemplesPage({super.key});
+
+  @override
+  State<AdminTemplesPage> createState() => _AdminTemplesPageState();
+}
+
+class _AdminTemplesPageState extends State<AdminTemplesPage> {
+  List<Map<String, dynamic>> temples = [];
+  bool loading = true;
+  String? error;
+
+  Future<void> load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final rows = await supabase.from('temples')
+          .select('id,temple_name,lord_name,location,is_active')
+          .order('temple_name');
+      temples = List<Map<String, dynamic>>.from(rows);
+    } catch (e) {
+      error = e.toString();
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> editTemple([Map<String, dynamic>? temple]) async {
+    final name = TextEditingController(text: temple?['temple_name']?.toString() ?? '');
+    final lord = TextEditingController(text: temple?['lord_name']?.toString() ?? '');
+    final location = TextEditingController(text: temple?['location']?.toString() ?? '');
+    final key = GlobalKey<FormState>();
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(temple == null ? 'Add temple' : 'Edit temple'),
+        content: SizedBox(
+          width: 420,
+          child: Form(
+            key: key,
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                TextFormField(
+                  controller: name,
+                  decoration: const InputDecoration(labelText: 'Temple name *'),
+                  validator: (v) => v == null || v.trim().isEmpty ? 'Enter temple name' : null,
+                ),
+                TextFormField(
+                  controller: lord,
+                  decoration: const InputDecoration(labelText: 'Presiding deity / Lord name *'),
+                  validator: (v) => v == null || v.trim().isEmpty ? 'Enter deity name' : null,
+                ),
+                TextFormField(
+                  controller: location,
+                  decoration: const InputDecoration(labelText: 'Temple location (optional)'),
+                ),
+              ]),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              if (!key.currentState!.validate()) return;
+              try {
+                final values = {
+                  'temple_name': name.text.trim(),
+                  'lord_name': lord.text.trim(),
+                  'location': location.text.trim().isEmpty ? null : location.text.trim(),
+                  'is_active': true,
+                };
+                if (temple == null) {
+                  await supabase.from('temples').insert({
+                    ...values,
+                    'created_by': supabase.auth.currentUser!.id,
+                  });
+                } else {
+                  await supabase.from('temples').update(values).eq('id', temple['id']);
+                }
+                if (dialogContext.mounted) Navigator.pop(dialogContext, true);
+              } catch (e) {
+                if (dialogContext.mounted) {
+                  ScaffoldMessenger.of(dialogContext).showSnackBar(
+                    SnackBar(content: Text('Could not save temple: $e')),
+                  );
+                }
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    name.dispose();
+    lord.dispose();
+    location.dispose();
+    if (saved == true) load();
+  }
+
+  Future<void> deactivateTemple(Map<String, dynamic> temple) async {
+    try {
+      await supabase.from('temples').update({'is_active': false}).eq('id', temple['id']);
+      load();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not deactivate temple: $e')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Temple management')),
+    floatingActionButton: FloatingActionButton.extended(
+      onPressed: () => editTemple(),
+      icon: const Icon(Icons.add),
+      label: const Text('Add temple'),
+    ),
+    body: loading
+      ? const Center(child: CircularProgressIndicator())
+      : error != null
+        ? Center(child: Padding(padding: const EdgeInsets.all(20), child: Text(error!)))
+        : temples.isEmpty
+          ? const Center(child: Text('No temples added yet.'))
+          : ListView.builder(
+              padding: const EdgeInsets.all(12),
+              itemCount: temples.length,
+              itemBuilder: (context, index) {
+                final temple = temples[index];
+                final active = temple['is_active'] == true;
+                return Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.temple_hindu),
+                    title: Text(temple['temple_name']?.toString() ?? ''),
+                    subtitle: Text([
+                      temple['lord_name']?.toString() ?? '',
+                      temple['location']?.toString() ?? '',
+                      active ? 'Active' : 'Inactive',
+                    ].where((s) => s.isNotEmpty).join(' • ')),
+                    trailing: Wrap(spacing: 0, children: [
+                      IconButton(tooltip: 'Edit', onPressed: () => editTemple(temple), icon: const Icon(Icons.edit_outlined)),
+                      if (active) IconButton(
+                        tooltip: 'Deactivate',
+                        onPressed: () => deactivateTemple(temple),
+                        icon: const Icon(Icons.archive_outlined),
+                      ),
+                    ]),
+                  ),
+                );
+              },
+            ),
+  );
 }
 
 class CreateProgramPage extends StatefulWidget {
@@ -925,7 +1203,29 @@ class _CreateProgramPageState extends State<CreateProgramPage> {
   final capacity = TextEditingController(text: '10');
   DateTime? date;
   TimeOfDay? time;
+  String? selectedTempleId;
+  List<Map<String, dynamic>> temples = [];
+  bool templesLoading = true;
   bool saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTemples();
+  }
+
+  Future<void> _loadTemples() async {
+    try {
+      final rows = await fetchActiveTemples();
+      if (!mounted) return;
+      setState(() {
+        temples = rows;
+        templesLoading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => templesLoading = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -952,6 +1252,7 @@ class _CreateProgramPageState extends State<CreateProgramPage> {
         'max_participants': int.parse(capacity.text),
         'status': 'Published',
         'created_by': user.id,
+        'temple_id': selectedTempleId,
       });
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -1010,6 +1311,31 @@ class _CreateProgramPageState extends State<CreateProgramPage> {
                       labelText: 'Location *', border: OutlineInputBorder()),
                   validator: (v) =>
                       v == null || v.trim().isEmpty ? 'Enter location' : null),
+              const SizedBox(height: 12),
+              if (templesLoading)
+                const LinearProgressIndicator()
+              else
+                DropdownButtonFormField<String>(
+                  value: selectedTempleId,
+                  decoration: const InputDecoration(
+                    labelText: 'Temple (optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    const DropdownMenuItem<String>(
+                      value: null,
+                      child: Text('No temple selected'),
+                    ),
+                    ...temples.map((temple) => DropdownMenuItem<String>(
+                      value: temple['id'].toString(),
+                      child: Text(
+                        '${temple['temple_name']} — ${temple['lord_name']}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    )),
+                  ],
+                  onChanged: (value) => setState(() => selectedTempleId = value),
+                ),
               const SizedBox(height: 12),
               TextFormField(
                   controller: capacity,

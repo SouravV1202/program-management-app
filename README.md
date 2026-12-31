@@ -67,3 +67,8 @@ Before testing, ensure the poster permission/data migration in `supabase/migrati
 The program card's `POSTER` action opens the poster preview and export screen. It loads accepted participants through `get_program_poster_participants`, orders them by `accepted_at` and then `user_id`, and supports PNG/PDF sharing. See `docs/poster-generator-implementation.md` for setup and verification notes.
 
 Before testing, ensure the poster permission/data migration in `supabase/migrations/20261230_poster_generation_permission_and_data.sql` has been applied to the Supabase project, then run `flutter pub get`.
+
+
+## Temple Master and Gemini Poster Background
+
+See `docs/TEMPLE_AND_GEMINI_POSTER_SETUP.md` for the SQL migration, Gemini API key setup, Supabase Edge Function deployment and test checklist. The Gemini key must be stored as a Supabase Edge Function secret and must never be placed in Flutter.

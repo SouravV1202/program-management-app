@@ -30,3 +30,6 @@ build/
 # Android
 android/.gradle/
 android/local.properties
+
+# Node.js dependencies
+node_modules/

@@ -24,6 +24,7 @@ class _PosterGeneratorPageState extends State<PosterGeneratorPage> {
   final _posterKey = GlobalKey();
   late Future<List<Map<String, dynamic>>> _participantsFuture;
   bool _busy = false;
+  String? _backgroundUrl;
 
   SupabaseClient get _supabase => Supabase.instance.client;
 
@@ -31,6 +32,32 @@ class _PosterGeneratorPageState extends State<PosterGeneratorPage> {
   void initState() {
     super.initState();
     _participantsFuture = _loadParticipants();
+  }
+
+  Future<void> _generateAiBackground() async {
+    setState(() => _busy = true);
+    try {
+      final response = await _supabase.functions.invoke(
+        'generate-poster-background',
+        body: {'program_id': widget.program['id']},
+      );
+      final data = response.data;
+      if (response.status < 200 || response.status >= 300) {
+        throw Exception(data is Map ? (data['error'] ?? 'AI generation failed') : 'AI generation failed');
+      }
+      if (data is! Map || data['background_url'] == null) {
+        throw Exception('Gemini did not return a background URL.');
+      }
+      if (!mounted) return;
+      setState(() => _backgroundUrl = data['background_url'].toString());
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('AI background generated successfully.')),
+      );
+    } catch (e) {
+      _showError('AI background generation failed: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<List<Map<String, dynamic>>> _loadParticipants() async {
@@ -51,6 +78,12 @@ class _PosterGeneratorPageState extends State<PosterGeneratorPage> {
 
   String get _programName => '${widget.program['name'] ?? widget.program['program_name'] ?? 'Program'}';
   String get _location => '${widget.program['location'] ?? ''}'.trim();
+  Map<String, dynamic> get _temple =>
+      widget.program['temples'] is Map
+          ? Map<String, dynamic>.from(widget.program['temples'] as Map)
+          : <String, dynamic>{};
+  String get _templeName => '${_temple['temple_name'] ?? ''}'.trim();
+  String get _lordName => '${_temple['lord_name'] ?? ''}'.trim();
   String get _date {
     final raw = '${widget.program['program_date'] ?? ''}';
     final value = DateTime.tryParse(raw);
@@ -71,6 +104,14 @@ class _PosterGeneratorPageState extends State<PosterGeneratorPage> {
     // Preload remote portraits so the exported image does not capture placeholders
     // merely because a profile image had not completed loading yet.
     final people = await _participantsFuture;
+    final generatedBackground = _backgroundUrl;
+    if (generatedBackground != null && generatedBackground.isNotEmpty) {
+      try {
+        await precacheImage(NetworkImage(generatedBackground), context);
+      } catch (_) {
+        throw Exception('Generated poster background could not be loaded.');
+      }
+    }
     for (final person in people) {
       final url = '${person['avatar_url'] ?? ''}'.trim();
       if (url.isNotEmpty) {
@@ -163,6 +204,9 @@ class _PosterGeneratorPageState extends State<PosterGeneratorPage> {
                         time: _time,
                         location: _location,
                         participants: people,
+                        backgroundUrl: _backgroundUrl,
+                        templeName: _templeName,
+                        lordName: _lordName,
                       ),
                     ),
                   ),
@@ -173,7 +217,19 @@ class _PosterGeneratorPageState extends State<PosterGeneratorPage> {
               top: false,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                child: Row(children: [
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _busy ? null : _generateAiBackground,
+                        icon: const Icon(Icons.auto_awesome),
+                        label: Text(_backgroundUrl == null ? 'Generate Gemini AI Background' : 'Regenerate AI Background'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(children: [
                   Expanded(child: OutlinedButton.icon(
                     onPressed: _busy ? null : _sharePng,
                     icon: const Icon(Icons.image_outlined),
@@ -185,7 +241,9 @@ class _PosterGeneratorPageState extends State<PosterGeneratorPage> {
                     icon: const Icon(Icons.picture_as_pdf_outlined),
                     label: const Text('Share PDF'),
                   )),
-                ]),
+                    ]),
+                  ],
+                ),
               ),
             ),
             if (_busy) const LinearProgressIndicator(minHeight: 2),
@@ -202,6 +260,9 @@ class _PosterArtwork extends StatelessWidget {
   final String time;
   final String location;
   final List<Map<String, dynamic>> participants;
+  final String? backgroundUrl;
+  final String templeName;
+  final String lordName;
 
   const _PosterArtwork({
     required this.programName,
@@ -209,6 +270,9 @@ class _PosterArtwork extends StatelessWidget {
     required this.time,
     required this.location,
     required this.participants,
+    required this.backgroundUrl,
+    required this.templeName,
+    required this.lordName,
   });
 
   static const ivory = Color(0xFFFFF7E5);
@@ -234,16 +298,39 @@ class _PosterArtwork extends StatelessWidget {
         child: Container(
           decoration: BoxDecoration(
             color: ivory,
+            image: backgroundUrl == null || backgroundUrl!.isEmpty
+                ? null
+                : DecorationImage(
+                    image: NetworkImage(backgroundUrl!),
+                    fit: BoxFit.cover,
+                  ),
             border: Border.all(color: maroon, width: 12),
             boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 12, offset: Offset(0, 5))],
           ),
           child: Container(
             margin: const EdgeInsets.all(9),
-            decoration: BoxDecoration(border: Border.all(color: gold, width: 2)),
+            decoration: BoxDecoration(
+              color: backgroundUrl == null ? ivory : const Color(0xDFFFF7E5),
+              border: Border.all(color: gold, width: 2),
+            ),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(28, 24, 28, 22),
               child: Column(children: [
                 const Text('✦  ❀  ✦  ❀  ✦', style: TextStyle(color: gold, fontSize: 22, letterSpacing: 5)),
+                if (templeName.isNotEmpty || lordName.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    [templeName, lordName].where((v) => v.isNotEmpty).join(' • '),
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    style: const TextStyle(
+                      fontFamily: 'Noto Sans Malayalam',
+                      color: maroon,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Text(programName,
                   textAlign: TextAlign.center,

@@ -666,56 +666,51 @@ class _ProfilePageState extends State<ProfilePage> {
       final ext = image.name.contains('.')
           ? image.name.split('.').last.toLowerCase()
           : 'jpg';
-
-      final path = '$uid/avatar.$ext';
       final bytes = await image.readAsBytes();
+
+      // A unique object path prevents the old image from being served
+      // from an intermediary or device cache after an avatar replacement.
+      final path = '$uid/avatar_${DateTime.now().millisecondsSinceEpoch}.$ext';
 
       await supabase.storage.from('avatars').uploadBinary(
         path,
         bytes,
         fileOptions: FileOptions(
-          upsert: true,
+          upsert: false,
           contentType: image.mimeType ?? 'image/jpeg',
         ),
       );
 
-      final url = supabase.storage
-          .from('avatars')
-          .getPublicUrl(path);
+      final publicUrl = supabase.storage.from('avatars').getPublicUrl(path);
 
-      // Request the updated row to verify that RLS allowed the update.
+      // RLS restricts this update to the signed-in user's own profile.
+      // Column-level grants restrict the update to avatar_url.
       final updatedProfile = await supabase
           .from('profiles')
-          .update({'avatar_url': url})
+          .update({'avatar_url': publicUrl})
           .eq('id', uid)
           .select('id, avatar_url')
           .maybeSingle();
 
       if (updatedProfile == null) {
         throw Exception(
-          'Profile URL was not saved. Check profiles UPDATE RLS policies.',
+          'No profile row was updated. Verify the profile row and the '
+          '"Users can update own basic profile" RLS policy.',
         );
       }
 
       final savedUrl = updatedProfile['avatar_url']?.toString();
-
       if (savedUrl == null || savedUrl.isEmpty) {
-        throw Exception('Avatar URL was not returned by the database.');
+        throw Exception('The database did not return the saved avatar URL.');
       }
 
       if (!mounted) return;
-
-      setState(() {
-        avatarUrl = savedUrl;
-      });
-
+      setState(() => avatarUrl = savedUrl);
       _msg('Profile picture updated successfully.');
     } catch (e) {
       _msg('Image upload failed: $e');
     } finally {
-      if (mounted) {
-        setState(() => saving = false);
-      }
+      if (mounted) setState(() => saving = false);
     }
   }
 
@@ -789,8 +784,22 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
     if (user['role'] == 'admin') { _msg('Administrator accounts retain all permissions.'); return; }
     final result = await showDialog<Map<String,dynamic>>(context: context, builder: (_) => _UserPermissionDialog(user: user));
     if (result == null) return;
-    try { await supabase.from('profiles').update(result).eq('id', user['id']); _msg('User permissions updated.'); await _load(); }
-    catch (e) { _msg('Could not update user: $e'); }
+    try {
+      final response = await supabase.functions.invoke(
+        'admin-update-user',
+        body: {
+          'user_id': user['id'],
+          ...result,
+        },
+      );
+      if (response.status < 200 || response.status >= 300) {
+        throw Exception(response.data);
+      }
+      _msg('User details and permissions updated.');
+      await _load();
+    } catch (e) {
+      _msg('Could not update user: $e');
+    }
   }
   @override
   Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('User Management')), floatingActionButton: FloatingActionButton.extended(onPressed: _createUser, icon: const Icon(Icons.person_add), label: const Text('Add user')), body: loading ? const Center(child: CircularProgressIndicator()) : RefreshIndicator(onRefresh: _load, child: ListView.builder(padding: const EdgeInsets.all(12), itemCount: users.length, itemBuilder: (_, i) {

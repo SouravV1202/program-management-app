@@ -9,6 +9,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../theme/theme_controller.dart';
 
 /// Renders the approved fixed poster template for one selected program.
 /// The template contains the decorative borders and all ten oval frames.
@@ -168,80 +169,161 @@ class _PosterGeneratorPageState extends State<PosterGeneratorPage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Poster generator')),
+      appBar: AppBar(
+        leading: IconButton(
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.arrow_back)),
+        title: Row(children: [
+          Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                  color: theme.colorScheme.secondary, shape: BoxShape.circle)),
+          const SizedBox(width: 10),
+          const Text('Poster Studio'),
+          const SizedBox(width: 9),
+          Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                  color: theme.colorScheme.secondary.withValues(alpha: .12),
+                  borderRadius: BorderRadius.circular(20)),
+              child: Text('മലയാളം',
+                  style: TextStyle(
+                      color: theme.colorScheme.secondary,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700))),
+        ]),
+        actions: [
+          IconButton(
+              tooltip: 'Toggle theme',
+              onPressed: ThemeController.toggle,
+              icon: const Icon(Icons.dark_mode_outlined))
+        ],
+      ),
       body: FutureBuilder<List<Map<String, dynamic>>>(
         future: _participantsFuture,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
+          if (snapshot.connectionState == ConnectionState.waiting)
             return const Center(child: CircularProgressIndicator());
-          }
-          if (snapshot.hasError) {
+          if (snapshot.hasError)
             return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(
-                  'Could not load accepted participants.\n${snapshot.error}',
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            );
-          }
-
+                child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                        'Could not load accepted participants.\\n${snapshot.error}',
+                        textAlign: TextAlign.center)));
           final participants = snapshot.data ?? const <Map<String, dynamic>>[];
-          return Column(
-            children: [
-              Expanded(
-                child: Center(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: FittedBox(
-                      fit: BoxFit.contain,
+          return Column(children: [
+            Expanded(
+                child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    children: [
+                  Row(children: [
+                    Expanded(
+                        child: Text('Poster preview',
+                            style: theme.textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w700))),
+                    Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                            color: theme.colorScheme.secondary
+                                .withValues(alpha: .10),
+                            borderRadius: BorderRadius.circular(20)),
+                        child: Text('${participants.length} accepted',
+                            style: TextStyle(
+                                color: theme.colorScheme.secondary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700))),
+                  ]),
+                  const SizedBox(height: 10),
+                  Text(_programName,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant)),
+                  const SizedBox(height: 14),
+                  Center(
                       child: RepaintBoundary(
-                        key: _posterKey,
-                        child: _PosterArtwork(
-                          location: _location,
-                          date: _date,
-                          time: _time,
-                          participants: participants.take(10).toList(),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              SafeArea(
+                          key: _posterKey,
+                          child: FittedBox(
+                              fit: BoxFit.contain,
+                              child: _PosterArtwork(
+                                  location: _location,
+                                  date: _date,
+                                  time: _time,
+                                  participants:
+                                      participants.take(10).toList())))),
+                  const SizedBox(height: 12),
+                  Card(
+                      child: Padding(
+                          padding: const EdgeInsets.all(13),
+                          child: Row(children: [
+                            Icon(Icons.info_outline,
+                                color: theme.colorScheme.secondary),
+                            const SizedBox(width: 9),
+                            Expanded(
+                                child: Text(
+                                    'The poster uses the selected program details and the first 10 accepted participants.',
+                                    style: theme.textTheme.bodySmall)),
+                          ]))),
+                ])),
+            SafeArea(
                 top: false,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                  child: Row(
-                    children: [
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: Row(children: [
                       Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _busy ? null : _sharePng,
-                          icon: const Icon(Icons.image_outlined),
-                          label: const Text('Share PNG'),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
+                          child: _studioAction(
+                              icon: Icons.image_outlined,
+                              label: 'Share PNG',
+                              color: theme.colorScheme.secondary,
+                              onPressed: _busy ? null : _sharePng)),
+                      const SizedBox(width: 9),
                       Expanded(
-                        child: FilledButton.icon(
-                          onPressed: _busy ? null : _sharePdf,
-                          icon: const Icon(Icons.picture_as_pdf_outlined),
-                          label: const Text('Share PDF'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (_busy) const LinearProgressIndicator(minHeight: 2),
-            ],
-          );
+                          child: _studioAction(
+                              icon: Icons.picture_as_pdf_outlined,
+                              label: 'Share PDF',
+                              color: theme.colorScheme.primary,
+                              onPressed: _busy ? null : _sharePdf)),
+                    ]))),
+            if (_busy) const LinearProgressIndicator(minHeight: 2),
+          ]);
         },
       ),
+      bottomNavigationBar: SafeArea(
+          top: false,
+          child: NavigationBar(
+              height: 62,
+              selectedIndex: 3,
+              onDestinationSelected: (i) {
+                if (i == 0) Navigator.pop(context);
+              },
+              destinations: const [
+                NavigationDestination(
+                    icon: Icon(Icons.hub_outlined), label: 'Hub'),
+                NavigationDestination(
+                    icon: Icon(Icons.calendar_month_outlined),
+                    label: 'Calendar'),
+                NavigationDestination(
+                    icon: Icon(Icons.add_circle_outline), label: 'Create'),
+                NavigationDestination(
+                    icon: Icon(Icons.palette), label: 'Poster'),
+              ])),
     );
   }
+
+  Widget _studioAction(
+          {required IconData icon,
+          required String label,
+          required Color color,
+          required VoidCallback? onPressed}) =>
+      FilledButton.tonalIcon(
+          onPressed: onPressed,
+          icon: Icon(icon, color: color),
+          label: Text(label),
+          style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 48), foregroundColor: color));
 }
 
 class _PosterArtwork extends StatelessWidget {
